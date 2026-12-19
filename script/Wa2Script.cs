@@ -149,7 +149,7 @@ public class JumpEntry
 	}
 
 }
-public class Wa2Script
+public partial class Wa2Script
 {
 	public Wa2EngineMain _engine;
 	public Dictionary<int, uint> Points = new();
@@ -428,6 +428,7 @@ public class Wa2Script
 		bool flag = true;
 		while (flag && ScriptPos < _bnrbuffer.Length && _engine.State == Wa2EngineMain.GameState.GAME && _engine.ScriptStack.Count > 0 && _engine.Script != null && _engine.Script == this)
 		{
+			if (_engine.IsReferenceSeeking) _engine.CountReferenceInstruction();
 			int cmd = (int)ReadU32();
 			switch (cmd)
 			{
@@ -516,6 +517,7 @@ public class Wa2Script
 	public bool CallFunc()
 	{
 		uint funcIdx = ReadU32();
+		if (_engine.IsReferenceSeeking && _engine.ReferenceCall(funcIdx, Args, out bool result)) return result;
 		// GD.Print(string.Format("调用函数{0:X}", funcIdx));
 		if (_engine.Func.FuncDic.TryGetValue(funcIdx, out var func))
 		{

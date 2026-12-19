@@ -76,7 +76,7 @@ Pair the device in Xcode → Devices and Simulators. Then build with your own te
 
 1. Open `WA2-macOS.dmg` and drag **WA2** to Applications.
 2. The app is not notarized. If macOS refuses to open it, click **Open Anyway** in **System Settings → Privacy & Security**, or run `xattr -dr com.apple.quarantine /Applications/WA2.app`.
-3. Nothing needs copying on a Mac. Click **Choose folder** and select the PC game folder directly: either the main game folder that contains `IC/`, or the Special Contents folder.
+3. Nothing needs copying on a Mac. Click **Preferences → Browse** and select the PC game folder directly: either the main game folder that contains `IC/`, or the Special Contents folder.
 
 ## 4. Import the game data
 
@@ -85,7 +85,7 @@ Pair the device in Xcode → Devices and Simulators. Then build with your own te
 
 tvOS may purge cached game data when storage runs low. If that happens, import the data again. Saves and progress are backed up separately and restore automatically.
 
-Launch the app, tap **Main** or **Special Contents**, choose a language and press **Play**.
+On Mac, select a folder and language in **Preferences**, click **Done**, then **Start Game**. On other devices, tap **Main** or **Special Contents**, choose a language and press **Play**.
 
 Before playing, turn off **Show corner menu / 显示右上角菜单** to hide the **≡** button. It is enabled by default; pressing Play saves your choice, and you can enable it again on the next launch. The Apple port adds this button and its pause panel. The original Save, Load, Options, Backlog, Auto, Skip and Hide controls remain available when it is hidden. Returning to the title uses the pause menu; enable the corner button on the next launch if needed.
 
@@ -103,6 +103,13 @@ Before playing, turn off **Show corner menu / 显示右上角菜单** to hide th
 On Vision Pro, look at a control and pinch. On Apple TV, pressing Menu on the launcher or the title screen returns to the Home screen. Small buttons get enlarged touch areas that never overlap a neighbouring button's own area.
 
 A touch tap on the game canvas advances text on release; swiping down opens history without advancing. Full-page digital novels support the same swipe. Choices, movies and other menus keep their own input handling, and the original shortcut buttons remain available.
+
+### Skipping and revisiting scenes on Mac
+
+- Scroll up to open the original backlog. Skip stops at the first unread line. If skipping unread text is enabled, press Skip again or release and press Ctrl again to continue. Read-only mode always stops at unread text.
+- For the main game, open **Story archive** on the launcher or from the **Esc** menu. The catalog is in Chinese and contains spoilers. Choose a route and scene or press ⌘F to search titles and scene IDs. Replays follow one possible path, which may differ from your choices.
+- Choose **Esc → End replay** to return to the same screen. Replays use the current window and keep saves and read flags under `user://reference/saves/`.
+- The launcher artwork follows the latest regular save for the selected language. The piano cue and button sounds use local game files and respect the music and sound effect volume controls.
 
 ## Languages and subtitles
 

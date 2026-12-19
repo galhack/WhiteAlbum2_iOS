@@ -9,6 +9,7 @@ public partial class Wa2SoundMgr : Node
 	private Wa2BgmAudio _bgmAudio = new();
 	private AudioStreamPlayer _sysSeAudio = new();
 	private Wa2VoiceAudio[] _voiceAudios;
+	private (VoiceInfo Clip, bool Loop)? _skippedVoice;
 	public Wa2SeAudio[] SeAudios { private set; get; }
 	private Wa2EngineMain _engine;
 	public int BgmId { private set; get; }
@@ -27,6 +28,7 @@ public partial class Wa2SoundMgr : Node
 	}
 	public void StopVoice(int idx, float time = 0.0f)
 	{
+		if (idx == 0) _skippedVoice = null;
 		bool isCharVoice = Array.IndexOf(Wa2Def.EroChar, _voiceAudios[idx].Chr) >= 0;
 		if (isCharVoice)
 		{
@@ -79,7 +81,7 @@ public partial class Wa2SoundMgr : Node
 		_engine.SubtitleMgr.ListenVoice(9500, idx, audio);
 
 	}
-	public void PlayVoice(int label, int id, int chr, int volume = 256, bool loop = false, int channel = 0)
+	public void PlayVoice(int label, int id, int chr, int volume = 256, bool loop = false, int channel = 0, bool remember = true)
 	{
 		bool isCharVoice = Array.IndexOf(Wa2Def.EroChar, chr) >= 0;
 		Wa2VoiceAudio audio = _voiceAudios[channel];
@@ -105,7 +107,9 @@ public partial class Wa2SoundMgr : Node
 			label = _engine.Label;
 		}
 		GD.Print("chr:", channel);
-		if (channel == 0)
+		// A replay must not append its clips to the dialogue currently on screen.
+		if (channel == 0) _skippedVoice = null;
+		if (channel == 0 && remember)
 		{
 			_engine.VoiceInfos.Add(new()
 			{
@@ -117,7 +121,7 @@ public partial class Wa2SoundMgr : Node
 		}
 		if (_engine.Prefs.CanPlayCharVoice(chr) || channel != 0)
 		{
-			if (!_engine.CanSkip() || _engine.DemoMode || channel != 0)
+			if (!_engine.CanSkip() || (_engine.DemoMode && !_engine.IsReferenceSeeking) || channel != 0)
 			{
 				if (_engine.EroMode && Array.IndexOf(Wa2Def.EroChar, chr) < 0 && _engine.Prefs.GetConfig("ero_voice") == 1)
 				{
@@ -127,10 +131,26 @@ public partial class Wa2SoundMgr : Node
 				(audio.Stream as AudioStreamOggVorbis).Loop = loop;
 				_engine.SubtitleMgr.ListenVoice(label, id, audio);
 			}
+			else if (remember && _engine.SkippingReadText)
+			{
+				// The voice command precedes the message and its read flag.
+				_skippedVoice = (_engine.VoiceInfos[^1], loop);
+			}
 		}
 	}
+
+	internal void ResolveSkippedVoice(bool stoppedAtUnread)
+	{
+		if (_skippedVoice is not { } voice) return;
+		_skippedVoice = null;
+		var clip = voice.Clip;
+		if (stoppedAtUnread && _engine.VoiceInfos.Contains(clip))
+			PlayVoice(clip.Label, clip.Id, clip.Chr, clip.Volume, voice.Loop, remember: false);
+	}
+
 	public void PlayBgm(int id, bool loopFlag = true, int volume = 255)
 	{
+		if (_engine.IsReferenceSeeking) return;
 		if (id < 0)
 		{
 			return;
@@ -167,18 +187,13 @@ public partial class Wa2SoundMgr : Node
 		}
 		return (float)SeAudios[channel].Stream.GetLength() - SeAudios[channel].GetPlaybackPosition();
 	}
-	public static Wa2SoundMgr Instance
-	{
-		private set; get;
-
-	}
+	public static Wa2SoundMgr Instance => Wa2EngineMain.Engine?.SoundMgr;
 	public void OnVoiceFinished(int idx)
 	{
 		StopVoice(idx, 0);
 	}
 	public override void _Ready()
 	{
-		Instance = this;
 		_bgmAudio.Bus = "BGM";
 		_sysSeAudio.Bus = "SE";
 		_sysSeAudio.Stream = new AudioStreamPolyphonic();
@@ -218,6 +233,7 @@ public partial class Wa2SoundMgr : Node
 	}
 	public void PlaySe(int channel, int id, bool loopFlag = false, float time = 0.0f, int volume = 255)
 	{
+		if (_engine.IsReferenceSeeking && !loopFlag) return;
 		// GD.Print("播放音效2");
 		SeAudios[channel].PlaySound(id, loopFlag, time, volume);
 		_engine.SubtitleMgr.ListenSe(id, SeAudios[channel]);

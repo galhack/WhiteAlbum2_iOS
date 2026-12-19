@@ -45,7 +45,7 @@ public partial class BackLogItem : Control
   {
     if (VoiceInfos != null && VoiceInfos.Count > 0)
     {
-      _engine.SoundMgr.PlayVoice(VoiceInfos[0].Label, VoiceInfos[0].Id, VoiceInfos[0].Chr, VoiceInfos[0].Volume);
+      _engine.SoundMgr.PlayVoice(VoiceInfos[0].Label, VoiceInfos[0].Id, VoiceInfos[0].Chr, VoiceInfos[0].Volume, remember: !Wa2MacStyle.Enabled);
     }
   }
 

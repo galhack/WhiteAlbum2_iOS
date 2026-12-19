@@ -941,7 +941,7 @@ public class Wa2Func
 		// {
 		// 	_engine.Calender.DayOfWeek = (int)new DateTime(args[0].Get(), args[1].Get(), args[2].Get()).DayOfWeek;
 		// }
-		_engine.UiMgr.OpenUICalender();
+		if (!_engine.IsReferenceSeeking) _engine.UiMgr.OpenUICalender();
 		// uint hour=args[3];
 		// GD.Print("设置日期" + year + "年" + month + "月" + day + "日");
 		return false;
