@@ -8,17 +8,6 @@ using static Wa2MacStyle;
 // suspended so even an unsaved choice or an interrupted line can be restored.
 internal partial class Wa2ReferencePlayback : Control
 {
-    internal static string Folder
-    {
-        get
-        {
-            string local = ProjectSettings.GlobalizePath("user://reference");
-            if (File.Exists(Path.Combine(local, "index.json"))) return local;
-            return OS.HasFeature("editor") ? ProjectSettings.GlobalizePath("res://build/WA2Reference")
-                : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(OS.GetExecutablePath()), "..", "Resources", "WA2Reference"));
-        }
-    }
-
     private Control _origin;
     private Wa2ReferenceMenu _browser;
     private Wa2EngineMain _game;

@@ -152,11 +152,11 @@ internal partial class Wa2MacMenuMusic : AudioStreamPlayer
     private static byte[] ReadClip(string directory, string archive, string clip)
     {
         if (string.IsNullOrWhiteSpace(directory)) return null;
-        foreach (var folder in new[] { Path.Combine(directory, "IC"), directory })
+        foreach (var relative in new[] { Path.Combine("IC", archive), archive })
         {
             try
             {
-                byte[] bytes = ReadEntry(Path.Combine(folder, archive), clip);
+                byte[] bytes = ReadEntry(Wa2GameData.Resolve(directory, relative), clip);
                 if (bytes != null) return bytes;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }

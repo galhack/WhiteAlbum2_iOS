@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Isolate project.godot config/name, prepare build/WA2Reference, then pass
+# Isolate project.godot config/name and pass
 # -- --resources <main> --language zh-Hans --start-script 1001.
 extends SceneTree
 
@@ -67,6 +67,33 @@ func jump(menu: Control, search: String, expected: String) -> bool:
     if not check(current_scene.get_window().get_window_id() == original_window and windows == DisplayServer.get_window_list(), "Window changed while jumping"): return false
     return check(current_scene.get("SavPath").begins_with("user://reference/saves/"), "Playback used a normal profile")
 
+# Rapid typing must not let the old fallback replace a new literal result.
+func check_search(menu: Control) -> bool:
+    var field: LineEdit = menu.find_child("Search", true, false)
+    var replay: Button = menu.find_child("PlayReference", true, false)
+    field.text = "雪菜，我有话想对你说"
+    field.text_changed.emit(field.text)
+    if not check(replay.disabled and menu.get("SelectedKey") == "", "Stale jump while waiting for a suggestion"): return false
+    await frames(2)
+    field.text = "2004:86"
+    field.text_changed.emit(field.text)
+    var until := Time.get_ticks_msec() + 350
+    while Time.get_ticks_msec() < until:
+        OS.delay_msec(3)
+        await frames(1)
+    if not check(menu.get("SelectedKey") == "2004:83:20944", "Suggestion replaced literal ID"): return false
+    await click(menu.find_child("Route8", true, false))
+    field.text = "雪菜，我有话想对你说"
+    field.text_changed.emit(field.text)
+    until = Time.get_ticks_msec() + 3000
+    while menu.get("SelectedKey") == "" and Time.get_ticks_msec() < until:
+        OS.delay_msec(3)
+        await frames(1)
+    if not check(menu.get("SelectedKey") == "3103:275:61828", "Wrong cross-line suggestion"): return false
+    if not check(not menu.find_child("Scene1", true, false).visible, "Suggestion escaped its route"): return false
+    await click(menu.find_child("Route0", true, false))
+    return true
+
 func run() -> void:
     if not check(OS.get_user_data_dir().get_file().begins_with("wa2-test-"), "Use an isolated test profile"): return
     var launcher = load("res://scene/Launcher.tscn").instantiate()
@@ -121,7 +148,7 @@ func run() -> void:
     query.text = "2004:86"
     query.text_changed.emit(query.text)
     await frames(12)
-    if not check(menu.get("SelectedKey") == "2004:83:20944", "Wrong route or CSV offset"): return
+    if not check(menu.get("SelectedKey") == "2004:83:20944", "Wrong route or line offset"): return
     await click(menu.find_child("NextLine", true, false))
     if not check(menu.get("SelectedKey").begins_with("2004:84:"), "Next line is incorrect"): return
     await click(menu.find_child("PreviousLine", true, false))
@@ -145,6 +172,7 @@ func run() -> void:
     await key(KEY_ESCAPE)
     await click(entry)
     await click(menu.find_child("Route2", true, false))
+    if not await check_search(menu): return
     if not await jump(menu, "2004:86", "2004:83:20944"): return
     if not check(not game.is_visible_in_tree() and not game.can_process(), "Original game is still active"): return
     await key(KEY_ESCAPE)

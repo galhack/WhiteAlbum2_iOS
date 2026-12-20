@@ -3,6 +3,11 @@
     <TargetFramework>net9.0</TargetFramework>
     <EnableDynamicLoading>true</EnableDynamicLoading>
   </PropertyGroup>
+  <!-- Keep local source and symbol paths out of the distributed Mac app. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'ExportRelease' and '$(GodotTargetPlatform)' == 'macos'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
   <ItemGroup>
     <Compile Remove="tests/**/*.cs;build/**/*.cs;thirdparty/**/*.cs" />
     <!-- <PackageReference Include="FFMediaToolkit" Version="4.5.1" /> -->

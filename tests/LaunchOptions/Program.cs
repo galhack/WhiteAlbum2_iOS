@@ -421,56 +421,67 @@ Equal(4, scripts["6101"]);
 Equal(5, scripts.Count);
 Console.WriteLine("Cross-route, legacy save layout and read-flag bounds passed.");
 
-var refDir = Directory.CreateTempSubdirectory("wa2-ref-");
-try
+// Minimal in-memory LSCR and TXT fixtures. The choice occupies line two but
+// has no message instruction. Simulate a jump table, a date and two speakers.
 {
-    var root = refDir.FullName;
-    var book = Path.Combine(root, "index.json");
-    var csv = Path.Combine(root, "script.csv");
-    var pack = Path.Combine(root, "pack");
-    File.WriteAllText(pack, "fixture");
-    File.WriteAllText(Path.Combine(root, "source.txt"), "script.csv");
-    File.WriteAllText(Path.Combine(root, "scene_titles.txt"), "id,title\n2004,测试场景\n1010_070,幕间\n3101,末章\n");
-    File.WriteAllText(csv, "chapter,route,scene_id,line_id,type,speaker,text\n" +
-        "CC,a,2004,1,d,x,one\nCC,a,2004,2,d,y,choice\nCC,a,2004,3,d,x,one again\n");
-    string Digest(string file) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file))).ToLowerInvariant();
-    File.WriteAllText(book, $$"""
-        {"version":1,"csv_sha256":"{{Digest(csv)}}","pak_sha256":"{{Digest(pack)}}","scenes":[
-         {"id":"2004","start":[0,92,20101203],"lines":[[1,0,92,20101203],[3,83,20944,20101203]]},
-         {"id":"1010_070","start":[0,100,0],"lines":[],"unmapped":[[0,100,0],[1,120,0]]},
-         {"id":"3101","start":[0,200,0],"lines":[],"unmapped":[[0,200,0]]}]}
-        """);
-    var refs = Wa2ReferenceCatalog.Load(root, pack);
-    Equal(3, refs.Scenes.Count);
-    Equal(5, refs.Count);
+    static byte[] Words(params int[] words)
+    {
+        using var output = new MemoryStream();
+        using var writer = new BinaryWriter(output);
+        foreach (int word in words) writer.Write(word);
+        return output.ToArray();
+    }
+    byte[] script = Words(0x5243534c, 20, 1, 4, 0x82,
+        5, 3, 2010, 5, 3, 12, 5, 3, 3, 5, 3, 0, 5, 3, 0, 4, 0xcb,
+        3, 0, 4, 0x90, 3, 1, 5, 3, 0, 5, 3, 0, 4, 0x82,
+        3, 3, 4, 0xdf, 3, 4, 5, 3, 83, 5, 3, 0, 4, 0x85);
+    const string titles = "id,title\n2004,测试场景\n2004,重复\n1010_070,幕间\n3101,缺失\n3102,无效\n../2004,无效\n";
+    var table = System.Text.Encoding.UTF8.GetBytes(@"甲,「门铃响了」,开门。,乙,「门铃<W10>又\n响了」");
+    var refs = Wa2ReferenceScripts.Create(titles, System.Text.Encoding.UTF8, file => file switch
+    {
+        "2004.bnr" or "1010_070.bnr" => script,
+        "2004.txt" => table,
+        "3102.bnr" => Words(0x5243534c, 12, 100, 4, 0x82),
+        _ => null
+    });
+    Equal(true, refs.HasTranscript);
+    Equal(2, refs.Scenes.Count);
+    Equal(4, refs.Count);
     Equal(1, refs.Find(1, "").Count);
-    Equal(0, refs.Find(0, "choice").Count);
-    Equal(1, refs.Find(0, "x again").Count);
-    var result = refs.Find(0, "x again")[0].Point;
+    Equal(0, refs.Find(0, "开门").Count);
+    Equal(0, refs.Find(0, "2004:2").Count);
+    Equal(1, refs.Find(0, "乙 又响了").Count);
+    var result = refs.Find(0, "2004:3")[0].Point;
     Equal(83, result.Message);
-    Equal(3, result.CsvLine);
-    Equal(20944, result.Position);
+    Equal(3, result.LineNumber);
+    Equal(script.Length, result.Position);
+    Equal("乙", result.Speaker);
+    Equal("「门铃又响了」", result.Text);
     Equal("12月3日", result.DateLabel);
-    Equal(2, refs.Find(0, "one").Count);
+    Equal(2, refs.Find(0, "门铃").Count);
     Equal(1, refs.Find(0, "2004").Count);
     Equal(1, refs.Find(0, "测试场景").Count);
-    Equal(0, refs.Find(1, "one").Count);
+    Equal(0, refs.Find(1, "门铃").Count);
     Equal(8, Wa2ReferenceCatalog.RouteFor("3101"));
     Equal(9, Wa2ReferenceCatalog.RouteFor("3201"));
     Equal(10, Wa2ReferenceCatalog.RouteFor("3901"));
     Equal(2, Wa2ReferenceCatalog.RouteFor("2025"));
     Equal(7, Wa2ReferenceCatalog.RouteFor("3024"));
     Equal(-1, Wa2ReferenceCatalog.RouteFor("../2004"));
-    File.WriteAllText(csv, "changed");
-    var noScript = Wa2ReferenceCatalog.Load(root, pack);
-    Equal(false, noScript.HasTranscript);
-    Equal(3, noScript.Find(0, "").Count);
-    Equal(0, noScript.Find(0, "one").Count);
-    File.WriteAllText(pack, "other");
-    try { Wa2ReferenceCatalog.Load(root, pack); throw new Exception("Mismatched pack accepted"); } catch (InvalidDataException) { }
-    Console.WriteLine("Reference catalog routes, text search, real positions and data isolation passed.");
+    Equal("A一丁,狐", Wa2ReferenceText.Decode([65, 0x88, 0x9f, 0x88, 0xa0, 44, 0x9b, 0xaa], encoding));
+    Equal("日本語", Wa2ReferenceText.Decode(shiftJis.GetBytes("日本語"), shiftJis));
+    Equal("朝（あさ）", Wa2ReferenceText.Clean(@"<R朝|あ さ>\k"));
+    var noTable = Wa2ReferenceScripts.Create("2004,测试", shiftJis, file => file == "2004.bnr" ? script : null);
+    Equal(false, noTable.HasTranscript);
+    Equal(2, noTable.Count);
+    Equal(0, noTable.Find(0, "2004:0").Count);
+    foreach (var broken in new[] { Words(0, 12, 0), Words(0x5243534c, 12, 0, 0, 7, -1), script[..15] })
+    {
+        try { Wa2ReferenceScripts.Create("2004,测试", shiftJis, _ => broken); throw new Exception("Invalid script accepted"); }
+        catch (InvalidDataException) { }
+    }
+    Console.WriteLine("Archive scripts, addresses, names, choices, encodings and malformed input passed.");
 }
-finally { refDir.Delete(true); }
 
 var covers = Directory.CreateTempSubdirectory("wa2-launcher-");
 try
@@ -516,3 +527,67 @@ try
     Console.WriteLine("Mac launcher covers, branch boundaries, save timestamps and invalid slots passed.");
 }
 finally { covers.Delete(true); }
+
+// Synthetic text only. A single literal match must suppress every fallback,
+// even one earlier in the catalog or a normalized match on a different route.
+{
+    static Wa2ReferencePoint Line(int n, string speaker, string text, int date = 1) =>
+        new(n, n + 10, n * 16 + 8, date, speaker, text);
+    var catalog = new Wa2ReferenceCatalog();
+    catalog.Scenes.Add(new("1001", "校园钟楼", 1, new()
+    {
+        Line(1, "甲", "风铃"), Line(2, "乙", "怎么了"), Line(3, "", "短暂的沉默"),
+        Line(4, "甲", "请把蓝色信纸带来"), Line(5, "乙", "晚饭过后见面"),
+    }));
+    catalog.Scenes.Add(new("2001", "清晨的书店", 2, new()
+    {
+        Line(1, "丙", "请把蓝色信笺带来"), Line(2, "乙", "请把绿，色信纸带来"),
+    }));
+    Equal(1, catalog.Find(0, "请把蓝色信笺带来").Count);
+    Equal("2001", catalog.Find(0, "请把蓝色信笺带来")[0].Scene.Id);
+    Equal(0, catalog.Find(1, "请把蓝色信笺带来", exactOnly: true).Count);
+    Equal(4, catalog.Find(1, "请把蓝色信笺带来")[0].Point.LineNumber);
+    Equal(1, catalog.Find(0, "请把绿色信纸带来").Count);
+    Equal("2001", catalog.Find(0, "请把绿色信纸带来")[0].Scene.Id);
+    Equal(4, catalog.Find(1, "请把色蓝信纸带来")[0].Point.LineNumber);
+    Equal(4, catalog.Find(1, "请把蓝信纸带来")[0].Point.LineNumber);
+    Equal(4, catalog.Find(1, "请把蓝色小信纸带来")[0].Point.LineNumber);
+    Equal(4, catalog.Find(1, "甲请把蓝色信纸带来")[0].Point.LineNumber);
+    var pair = catalog.Find(0, "风铃，请把蓝色信笺带来");
+    Equal(1, pair.Count);
+    Equal(0, pair[0].Lead);
+    Equal("1001:14:72", pair[0].Key);
+    Equal(4, catalog.Find(1, "晚饭过候见面，请把蓝色信笺带来")[0].Point.LineNumber);
+    Equal(0, catalog.Find(2, "晚饭过候见面").Count);
+    Equal(true, catalog.Find(2, "风铃，请把蓝色信笺带来").TrueForAll(hit => hit.Scene.Route == 2));
+    Equal(0, catalog.Find(0, "1001:9999").Count);
+    Equal(0, catalog.Find(2, "1001:4").Count);
+    Equal(4, catalog.Find(1, "１００１：４")[0].Point.LineNumber);
+    Equal(0, catalog.Find(0, "乙丙").Count);
+    Equal(0, catalog.Find(0, "北冰洋航天基地").Count);
+    Equal(0, catalog.Find(0, "....").Count);
+    Equal(2, catalog.Find(0, "").Count);
+    Equal(1, catalog.Find(1, "校园锺楼").Count);
+    if (OperatingSystem.IsMacOS()) Equal(4, catalog.Find(1, "請把藍色信紙帶來")[0].Point.LineNumber);
+    var gaps = new Wa2ReferenceCatalog();
+    gaps.Scenes.Add(new("1001", "甲", 1, new()
+    {
+        Line(1, "甲", "屋外风雪交加"), Line(3, "甲", "屋内灯火通明"),
+        Line(4, "甲", "清晨列车开动", 2), Line(5, "乙", "陌生访客离开", 2),
+        Line(6, "甲", "下山小路湿滑", 2)
+    }));
+    Equal(0, gaps.Find(0, "屋外风雪交加屋内灯火通明").Count);
+    Equal(0, gaps.Find(0, "屋内灯火通明清晨列车开动").Count);
+    Equal(0, gaps.Find(0, "屋内灯火通明，下山小路湿滑").Count);
+    var many = new Wa2ReferenceCatalog();
+    for (int n = 1; n <= 15; n++)
+        many.Scenes.Add(new((1000 + n).ToString(), "车站", 1, new() { Line(1, "甲", "列车即将驶入站台") }));
+    Equal(15, many.Find(0, "列车即将驶入站台").Count);
+    Equal(6, many.Find(0, "列车即将驶入站抬").Count);
+    Equal(0, many.Find(0, "驶入站抬").Count);
+    Equal("1001", many.Find(0, "列车即将驶入站抬")[0].Scene.Id);
+    var cancelled = new System.Threading.CancellationToken(true);
+    try { catalog.Suggest(1, "列车即将驶入站抬", cancelled); throw new Exception("Ignored search cancellation"); }
+    catch (OperationCanceledException) { }
+    Console.WriteLine("Reference literal priority, fuzzy ranking, boundaries, result limits and cancellation passed.");
+}

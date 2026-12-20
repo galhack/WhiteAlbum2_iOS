@@ -3,12 +3,14 @@ using Godot;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using static Wa2MacStyle;
 
 internal partial class Wa2ReferenceMenu : Control
 {
-    private const int PerPage = 6;
+    private const int PerPage = Wa2ReferenceSearch.Limit;
+    private const int SuggestDelayMs = 160;
     private readonly Button[] _routes = new Button[Wa2ReferenceCatalog.Routes.Length];
     private readonly Button[] _rows = new Button[PerPage];
     private readonly Label[] _headings = new Label[PerPage], _snippets = new Label[PerPage];
@@ -18,6 +20,10 @@ internal partial class Wa2ReferenceMenu : Control
     private Wa2EngineMain _game;
     private Task<Wa2ReferenceCatalog> _loading;
     private Wa2ReferenceCatalog _catalog;
+    private CancellationTokenSource _request;
+    private Task<List<Wa2ReferenceHit>> _suggestions;
+    private ulong _suggestAt;
+    private bool _approximate;
     private List<Wa2ReferenceHit> _results = new();
     private int _route, _selected, _line;
     private float _pan;
@@ -129,6 +135,8 @@ internal partial class Wa2ReferenceMenu : Control
         var edition = (data.Directory, data.Language);
         if (_edition != edition)
         {
+            CancelSuggestions();
+            _approximate = false;
             _edition = edition;
             _loading = null;
             _catalog = game?.ReferencePlayback?.Catalog;
@@ -146,14 +154,13 @@ internal partial class Wa2ReferenceMenu : Control
         if (_catalog != null) { Refresh(); return; }
         Refresh();
         _status.Text = "正在整理剧情目录…";
-        string pack = Wa2GameData.Current.Resolve(Wa2GameData.Current.ScriptArchive);
-        string folder = Wa2ReferencePlayback.Folder;
-        string titles = Godot.FileAccess.GetFileAsString("res://assets/mac/scene_titles.txt");
-        bool indexed = Wa2GameData.Current.Language == "zh-Hans" && File.Exists(Path.Combine(folder, "index.json"));
-        // The launcher may remount another edition as soon as the browser
-        // closes. Read its fallback scripts before the mount can change.
-        _loading ??= indexed ? Task.Run(() => Wa2ReferenceCatalog.Load(folder, pack, titles))
-            : Task.FromResult(Wa2ReferenceFallback.Create(titles, Wa2Resource.LoadFileBuffer));
+        if (_loading == null)
+        {
+            string titles = Godot.FileAccess.GetFileAsString("res://assets/mac/scene_titles.txt");
+            var reader = Wa2Resource.CaptureScriptReader();
+            var encoding = data.TextEncoding;
+            _loading = Task.Run(() => Wa2ReferenceScripts.Create(titles, encoding, reader));
+        }
     }
 
     private void Close()
@@ -189,17 +196,59 @@ internal partial class Wa2ReferenceMenu : Control
             try { _catalog = task.GetAwaiter().GetResult(); Filter(); }
             catch (Exception e)
             {
-                _status.Text = e is InvalidDataException ? e.Message : "未找到参考存档资源，请检查本篇目录和索引文件。";
+                _status.Text = e is InvalidDataException ? e.Message : "无法读取剧情，请检查本篇资源目录。";
                 GD.PushWarning(e.Message);
             }
         }
+        if (_request == null || _search.HasImeText()) return;
+        if (_suggestions == null)
+        {
+            if (Time.GetTicksMsec() < _suggestAt) return;
+            // Capture plain data on the main thread. A worker never reads
+            // Godot controls or changes the selected dialogue.
+            var catalog = _catalog;
+            int route = _route;
+            string text = _search.Text;
+            var token = _request.Token;
+            _suggestions = Task.Run(() => catalog.Suggest(route, text, token), token);
+        }
+        if (!_suggestions.IsCompleted) return;
+        var done = _suggestions;
+        CancelSuggestions();
+        try { _results = done.GetAwaiter().GetResult(); }
+        catch (Exception e)
+        {
+            GD.PushWarning(e.Message);
+            Refresh();
+            _status.Text = "近似查找暂时不可用，仍可搜索原文和编号。";
+            return;
+        }
+        _approximate = _results.Count != 0;
+        Select(0);
     }
+
+    private void CancelSuggestions()
+    {
+        _request?.Cancel();
+        _request?.Dispose();
+        _request = null;
+        _suggestions = null;
+    }
+
+    public override void _ExitTree() => CancelSuggestions();
 
     private void Filter()
     {
+        CancelSuggestions();
+        _approximate = false;
         if (_catalog == null) return;
         _search.PlaceholderText = _catalog.HasTranscript ? "搜索剧情、人物、台词或场景编号" : "搜索剧情标题或场景编号";
-        _results = _catalog.Find(_route, _search.Text);
+        _results = _catalog.Find(_route, _search.Text, exactOnly: true);
+        if (_results.Count == 0 && Wa2ReferenceSearch.CanSuggest(_search.Text))
+        {
+            _suggestAt = Time.GetTicksMsec() + SuggestDelayMs;
+            _request = new CancellationTokenSource();
+        }
         Select(0);
     }
 
@@ -227,7 +276,8 @@ internal partial class Wa2ReferenceMenu : Control
     {
         int page = _selected / PerPage;
         int pages = (_results.Count + PerPage - 1) / PerPage;
-        _count.Text = _catalog == null ? "" : $"{_results.Count:N0} " + (_search.Text.Length == 0 ? "个剧情片段" : "条匹配");
+        _count.Text = _catalog == null || _request != null ? "" : $"{_results.Count:N0} " +
+            (string.IsNullOrWhiteSpace(_search.Text) ? "个剧情片段" : _approximate ? "条近似匹配" : "条匹配");
         for (int i = 0; i < _routes.Length; i++) _routes[i].SetPressedNoSignal(i == _route);
         for (int i = 0; i < PerPage; i++)
         {
@@ -240,7 +290,7 @@ internal partial class Wa2ReferenceMenu : Control
             _headings[i].Text = hit.Scene.Title;
             _snippets[i].Text = _search.Text.Length == 0
                 ? string.Join("   ·   ", Array.FindAll(new[] { Wa2ReferenceCatalog.Routes[hit.Scene.Route], hit.Point.DateLabel, hit.Scene.Id }, x => x.Length > 0))
-                : hit.Point.Caption;
+                : hit.Lead >= 0 ? $"{hit.Scene.Lines[hit.Lead].Caption}  …  {hit.Point.Caption}" : hit.Point.Caption;
         }
         _prevPage.Disabled = page == 0;
         _nextPage.Disabled = page + 1 >= pages;
@@ -254,15 +304,24 @@ internal partial class Wa2ReferenceMenu : Control
         _play.Disabled = empty;
         _prev.Disabled = empty || _line == 0;
         _next.Disabled = empty || _line + 1 == Current.Scene.Lines.Count;
-        _status.Text = _catalog?.HasTranscript == false ? "未找到匹配的可阅读版 CSV。仍可按路线、标题和编号回看。"
+        _status.Text = _catalog?.HasTranscript == false ? "此版本暂时没有台词预览，可按路线、标题和编号回看。"
             : _game?.ReferencePlayback != null ? "在当前窗口切换剧情。按 Esc 可再次选择片段或结束回看。"
             : _game == null ? "在当前窗口回看。按 Esc 选择「结束回看」可返回启动菜单。"
             : "在当前窗口回看。按 Esc 选择「结束回看」可回到原剧情，正常存档和已读进度不变。";
         if (empty)
         {
-            _caption.Text = _catalog == null ? "正在读取目录…" : "没有找到匹配的剧情";
+            _caption.Text = _catalog == null ? "正在读取目录…" : _request != null ? "正在查找相近台词…" : "没有找到匹配的剧情";
+            if (_catalog?.HasTranscript == true && _request == null)
+                _status.Text = "试试缩短台词，或换成你最确定的几个字。";
             _speaker.Text = _quote.Text = _position.Text = _source.Text = "";
             return;
+        }
+        if (_approximate && _catalog.HasTranscript)
+        {
+            var match = _results[_selected];
+            _status.Text = match.Lead >= 0 && _line == match.Index
+                ? $"未找到完全匹配的原文。另一处匹配在前面第 {match.Index - match.Lead} 句，可用「上一句」查看。"
+                : "未找到完全匹配的原文。仅显示相近的台词或标题，请核对后再回看。";
         }
         var hit = Current;
         var line = hit.Point;

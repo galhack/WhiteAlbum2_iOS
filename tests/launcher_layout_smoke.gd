@@ -15,8 +15,10 @@ func run() -> void:
     var margin: Control = launcher.get_child(0)
     var needed: float = margin.get_combined_minimum_size().y
     if launcher.has_node("Home"):
-        for name in ["Play", "Reference", "LauncherSettings", "Quit", "Licenses"]:
-            var button = launcher.get_node_or_null("Home/" + name)
+        var section := "FirstLaunch" if launcher.get_node("FirstLaunch").visible else "Home"
+        var names := ["ChooseFolder", "Exit"] if section == "FirstLaunch" else ["Play", "Reference", "LauncherSettings", "Quit", "Licenses"]
+        for name in names:
+            var button = launcher.get_node_or_null(section + "/" + name)
             if button == null or not button.is_visible_in_tree() or not root.get_visible_rect().encloses(button.get_global_rect()):
                 push_error(name + " is missing or outside the launcher")
                 quit(1)

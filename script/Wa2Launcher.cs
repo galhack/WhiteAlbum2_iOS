@@ -24,7 +24,7 @@ public partial class Wa2Launcher : Control
         Theme = Wa2UiMetrics.CreateTheme();
         if (Wa2MacStyle.Enabled)
         {
-            _mac = new Wa2MacLauncher(this, Play, OpenReferences, Browse, SaveLauncherSettings);
+            _mac = new Wa2MacLauncher(this, Play, OpenReferences, Browse, SaveMacSettings);
             _directory = _mac.DirectoryField;
             _language = _mac.LanguagePicker;
             _showTouchMenu = _mac.ShowCorner;
@@ -44,13 +44,20 @@ public partial class Wa2Launcher : Control
         if (_showTouchMenu != null) _showTouchMenu.ButtonPressed = config.GetValue("game", "show_touch_menu", true).AsBool();
         try
         {
-            _options = Wa2LaunchOptions.Parse(OS.GetCmdlineUserArgs(), defaultDirectory);
+            var args = OS.GetCmdlineUserArgs();
+            _options = Wa2LaunchOptions.Parse(args, defaultDirectory);
             _directory.Text = _options.ResourceDirectory;
-            string language = config.GetValue("game", "language", _options.Language).AsString();
-            if (OS.GetCmdlineUserArgs().Length > 0) language = _options.Language;
-            _language.Selected = Math.Max(0, Array.IndexOf(LanguageCodes, language));
-            if (_mac != null) _mac.Refresh(playMusic: !_options.AutoStart);
-            else _status.Text = "Choose the main game folder (including IC/) or the separate Special Contents folder.\n选择包含 IC/ 的本体目录，或独立的 Special Contents 目录。存档按版本和语言分别保存。";
+            if (_mac != null)
+            {
+                if (!PrepareMac(config, args, documents)) return;
+                _mac.Refresh(playMusic: !_options.AutoStart);
+            }
+            else
+            {
+                string language = args.Length > 0 ? _options.Language : config.GetValue("game", "language", _options.Language).AsString();
+                _language.Selected = Math.Max(0, Array.IndexOf(LanguageCodes, language));
+                _status.Text = "Choose the main game folder (including IC/) or the separate Special Contents folder.\n选择包含 IC/ 的本体目录，或独立的 Special Contents 目录。存档按版本和语言分别保存。";
+            }
             if (Wa2TvStorage.IsEnabled) _status.Text += "\n使用 Mac 导入 Wa2Res／Wa2SC。方向键选择，Select 确认，Menu 打开游戏菜单。";
             if (storageWarning.Length > 0) _status.Text += "\n" + storageWarning;
             if (_options.AutoStart) Callable.From(Play).CallDeferred();
@@ -150,20 +157,85 @@ public partial class Wa2Launcher : Control
         else _status.Text = error.Message;
     }
 
+    private bool PrepareMac(ConfigFile config, string[] args, string documents)
+    {
+        bool HasOption(string key) => Array.Exists(args, a => a == key || a.StartsWith(key + "=", StringComparison.Ordinal));
+        bool explicitFolder = HasOption("--resources");
+        bool saved = !explicitFolder && config.HasSectionKey("game", "directory");
+        bool firstLaunch = !saved && !explicitFolder;
+        try
+        {
+            if (firstLaunch && !Directory.Exists(_directory.Text))
+            {
+                string special = Path.Combine(documents, "Wa2SC");
+                if (Directory.Exists(special)) _directory.Text = special;
+            }
+            string language = HasOption("--language") || Array.IndexOf(args, "jp") >= 0 ? _options.Language
+                : saved && config.HasSectionKey("game", "language") ? config.GetValue("game", "language").AsString()
+                : DetectLanguage(_directory.Text);
+            _language.Selected = Math.Max(0, Array.IndexOf(LanguageCodes, language));
+            new Wa2GameData(_directory.Text, language).ValidateFiles();
+            return true;
+        }
+        catch (Exception error)
+        {
+            _mac.ShowSetup(firstLaunch && error is DirectoryNotFoundException ? null : error);
+            return false;
+        }
+    }
+
+    // Prefer the installed Chinese patch on a fresh profile. A saved or
+    // explicitly requested language always wins on subsequent launches.
+    private static string DetectLanguage(string path)
+    {
+        if (!Directory.Exists(path)) throw new DirectoryNotFoundException(path);
+        bool special = !Directory.Exists(Wa2GameData.Resolve(path, "IC"));
+        bool Installed(string file) => File.Exists(Wa2GameData.Resolve(path, file));
+        return Installed(Wa2Content.ScriptArchive(special, "zh-Hans")) && Installed("fon.pak") ? "zh-Hans" : "ja";
+    }
+
+    private Error SaveMacSettings(string directory, string language)
+    {
+        // Check the actual archive indexes as well as filenames before
+        // remembering a new folder. Never write into the installation.
+        MountData(directory, language);
+        return SaveLauncherSettings(directory, language);
+    }
+
+    private void OnFolderSelected(string path)
+    {
+        if (_mac?.SetupOpen != true)
+        {
+            _directory.Text = path;
+            _mac?.Refresh();
+            return;
+        }
+        try
+        {
+            string language = DetectLanguage(path);
+            Error result = SaveMacSettings(path, language);
+            if (result != Error.Ok) throw new IOException($"Cannot save launcher settings: {result}");
+            _directory.Text = path;
+            _language.Selected = Array.IndexOf(LanguageCodes, language);
+            _mac.CompleteSetup();
+        }
+        catch (Exception error) { _mac.ShowSetup(error); }
+    }
+
     private void Browse()
     {
-        var dialog = new FileDialog { FileMode = FileDialog.FileModeEnum.OpenDir, Access = FileDialog.AccessEnum.Filesystem,
+        var dialog = new FileDialog { Name = "GameFolderPicker", FileMode = FileDialog.FileModeEnum.OpenDir, Access = FileDialog.AccessEnum.Filesystem,
             UseNativeDialog = true, Title = _mac?.BrowseTitle ?? "Choose WHITE ALBUM 2 data" };
         if (_mac != null && Directory.Exists(_directory.Text)) dialog.CurrentDir = _directory.Text;
         AddChild(dialog);
-        dialog.DirSelected += path => { _directory.Text = path; _mac?.Refresh(); dialog.QueueFree(); };
+        dialog.DirSelected += path => { dialog.QueueFree(); OnFolderSelected(path); };
         dialog.Canceled += dialog.QueueFree;
         dialog.PopupCenteredRatio(0.8f);
     }
 
-    private Wa2GameData MountData()
+    private Wa2GameData MountData(string directory = null, string language = null)
     {
-        var data = new Wa2GameData(_directory.Text, LanguageCodes[_language.Selected]);
+        var data = new Wa2GameData(directory ?? _directory.Text, language ?? LanguageCodes[_language.Selected]);
         data.Mount();
         // Validate the selected fonts before loading scenes with external dependencies.
         if (!Wa2Resource.FileDic.ContainsKey("本体80.tga") || !Wa2Resource.FileDic.ContainsKey("袋影80.tga"))

@@ -289,11 +289,31 @@ public class Wa2Resource
 			_globalResPath = ProjectSettings.GlobalizePath(ResPath);
 			_globalResSource = ResPath;
 		}
-		string fullPath = System.IO.Path.Combine(_globalResPath, entry.PkgPath);
+		return ReadEntry(System.IO.Path.Combine(_globalResPath, entry.PkgPath), entry);
+	}
 
+	// Capture only script metadata while the mount is current. A background
+	// reference scan must never call into Godot or race a language change.
+	internal static Func<string, byte[]> CaptureScriptReader()
+	{
+		string directory = ProjectSettings.GlobalizePath(ResPath);
+		var files = new Dictionary<string, FileEntry>(StringComparer.OrdinalIgnoreCase);
+		foreach (var pair in FileDic)
+			if (pair.Key.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) ||
+				pair.Key.EndsWith(".bnr", StringComparison.OrdinalIgnoreCase))
+				files[pair.Key] = pair.Value;
+		return name => files.TryGetValue(name, out var file)
+			? ReadEntry(System.IO.Path.Combine(directory, file.PkgPath), file, 16 * 1024 * 1024)
+			: null;
+	}
+
+	private static byte[] ReadEntry(string fullPath, FileEntry entry, int maxSize = int.MaxValue)
+	{
 		using (System.IO.FileStream fs = new System.IO.FileStream(fullPath, System.IO.FileMode.Open, System.IO.FileAccess.Read))
 		using (System.IO.BinaryReader reader = new System.IO.BinaryReader(fs))
 		{
+			if (entry.Size > maxSize || (long)entry.Offset + entry.Size > fs.Length)
+				throw new System.IO.InvalidDataException("Invalid resource size: " + entry.FileName);
 			fs.Seek(entry.Offset, System.IO.SeekOrigin.Begin);
 
 			if (entry.Crypted == 0)
@@ -314,6 +334,8 @@ public class Wa2Resource
 
 				uint inlim = reader.ReadUInt32();
 				uint outlim = reader.ReadUInt32();
+				if (inlim > maxSize || outlim > maxSize)
+					throw new System.IO.InvalidDataException("Invalid resource length: " + entry.FileName);
 
 				byte[] readBuffer = reader.ReadBytes((int)inlim);
 				byte[] buffer = new byte[outlim];

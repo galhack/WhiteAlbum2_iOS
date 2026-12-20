@@ -14,10 +14,12 @@ internal sealed class Wa2MacLauncher
     public readonly CheckButton PauseOnFocusLoss = new() { Name = "PauseOnFocusLoss", ButtonPressed = true };
     public Label Status { get; }
     public bool SettingsOpen => _settings.Visible;
-    public string BrowseTitle => T("选择游戏资源目录", "ゲームデータの場所を選択", "Choose WHITE ALBUM 2 data", "選擇遊戲資源目錄");
+    public bool SetupOpen => _setup.Visible;
+    public string BrowseTitle => SetupOpen ? _setup.BrowseTitle : T("选择游戏资源目录", "ゲームデータの場所を選択", "Choose WHITE ALBUM 2 data", "選擇遊戲資源目錄");
 
     private readonly Func<string, string, Error> _save;
     private readonly Control _home, _settings;
+    private readonly Wa2MacSetup _setup;
     private readonly TextureRect _art;
     private readonly Wa2MacMenuMusic _music = new() { Name = "MenuPiano" };
     private readonly Button _play, _reference, _preferences, _exit, _licenses, _browse, _done, _cancel;
@@ -105,6 +107,7 @@ internal sealed class Wa2MacLauncher
         Status.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
         _cancel = ActionButton(body, "Cancel", new Rect2(42, 510, 160, 48), CloseSettings);
         _done = ActionButton(body, "Done", new Rect2(324, 510, 238, 48), Apply, 18, true);
+        _setup = new Wa2MacSetup(root, browse);
         root.AddChild(licenses);
         _music.AttachLauncher(root);
         root.VisibilityChanged += () => { if (root.Visible) Refresh(); };
@@ -258,9 +261,10 @@ internal sealed class Wa2MacLauncher
             ? T("", "", "Requires a translation pack in languages/en.cfg.", "需提供繁體中文翻譯包及 languages/zh-Hant.cfg。")
             : T("本篇请选择包含 IC 文件夹的目录。附加内容请选择独立目录。", "本編は IC を含むフォルダ、追加コンテンツは専用フォルダを選択。", "");
         string folder = DirectoryField.Text.Trim();
-        bool main = Directory.Exists(Path.Combine(folder, "IC"));
+        bool main = !SetupOpen && Directory.Exists(folder) &&
+            Directory.Exists(Wa2GameData.Resolve(Path.GetFullPath(folder), "IC"));
         string profile = Wa2Content.SaveProfile(!main, Code);
-        if (!SettingsOpen) _music.Configure(folder, profile, main && playMusic);
+        if (!SettingsOpen && !SetupOpen) _music.Configure(folder, profile, main && playMusic);
         string cover = main ? Wa2MacCover.ForLatestSave(ProjectSettings.GlobalizePath(
             "user://saves/" + profile)) : Wa2MacCover.Default;
         string asset = $"res://assets/mac/{cover}.png";
@@ -274,6 +278,20 @@ internal sealed class Wa2MacLauncher
         _profile.Text = edition + "    ·    " + _names[Math.Max(0, LanguagePicker.Selected)];
         _profile.TooltipText = folder;
         ClearError();
+    }
+
+    public void ShowSetup(Exception reason)
+    {
+        _settings.Hide();
+        _home.Hide();
+        _setup.Show(reason);
+        Refresh(playMusic: false);
+    }
+
+    public void CompleteSetup()
+    {
+        _setup.Hide();
+        ReturnHome(_play);
     }
 
     internal void ShowReferenceBrowser(bool show)

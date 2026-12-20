@@ -12,4 +12,9 @@
   <ItemGroup><Compile Include="../../script/Wa2ReadFlags.cs" Link="Wa2ReadFlags.cs"/></ItemGroup>
   <ItemGroup><Compile Include="../../script/Wa2ReferenceCatalog.cs" Link="Wa2ReferenceCatalog.cs"/></ItemGroup>
   <ItemGroup><Compile Include="../../script/Wa2MacCover.cs" Link="Wa2MacCover.cs"/></ItemGroup>
+  <ItemGroup><Compile Include="../../script/Wa2ReferenceSearch.cs" Link="Wa2ReferenceSearch.cs"/></ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../script/Wa2ReferenceScripts.cs" Link="Wa2ReferenceScripts.cs"/>
+    <Compile Include="../../script/Wa2ReferenceText.cs" Link="Wa2ReferenceText.cs"/>
+  </ItemGroup>
 </Project>
