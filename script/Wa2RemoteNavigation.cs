@@ -15,9 +15,10 @@ public partial class Wa2RemoteNavigation : Control
     // The Siri Remote is the only input on tvOS, so show focus from launch.
     private bool _remoteActive = Wa2TvStorage.IsEnabled;
     private bool? _menuPassthrough;
-    private static Wa2RemotePauseMenu _pause;
     private double _searchCooldown;
     private Rect2? _ring;
+    private float _historyPan;
+    private ulong _lastPanTime;
 
     public override void _Ready()
     {
@@ -35,6 +36,8 @@ public partial class Wa2RemoteNavigation : Control
 
     private Control ActiveScope()
     {
+        if (GetTree().CurrentScene is Wa2Launcher launcher)
+            return launcher.ReferenceMenu is { Visible: true } browser ? browser : launcher;
         var game = Wa2EngineMain.Engine;
         if (game == null) return GetTree().CurrentScene as Control;
         if (game.UiMgr.UiQueue.Count == 0) return null;
@@ -79,7 +82,7 @@ public partial class Wa2RemoteNavigation : Control
             _searchCooldown = 0;
         }
         _searchCooldown -= delta;
-        if (_remoteActive && _focused == null && _searchCooldown <= 0)
+        if (_remoteActive && _focused == null && _searchCooldown <= 0 && scope is not Wa2ReferenceMenu)
         {
             // Menus fade in over several frames; a 0.1 s retry avoids walking
             // the whole tree every frame while nothing is focusable yet.
@@ -89,10 +92,14 @@ public partial class Wa2RemoteNavigation : Control
                 // Slot panels fade in after other controls. Wait for the slots
                 // rather than letting a transient Back/page button take focus.
                 buttons = buttons.Where(b => saves.DataSlots.IsAncestorOf(b)).ToList();
-            if (buttons.Count > 0) { Focus(buttons[0]); _searchCooldown = 0; }
+            if (Wa2MacStyle.Enabled && scope is Wa2Launcher or Wa2RemotePauseMenu &&
+                GetViewport().GuiGetFocusOwner() is BaseButton restored && buttons.Contains(restored))
+                _focused = restored;
+            else if (buttons.Count > 0) { Focus(buttons[0]); _searchCooldown = 0; }
         }
         UpdateMenuPassthrough(scope);
-        Rect2? ring = _remoteActive && _scope != null && _focused != null && Available(_focused, _scope)
+        bool styledFocus = Wa2MacStyle.Enabled && _scope is Wa2Launcher or Wa2RemotePauseMenu or Wa2ReferenceMenu;
+        Rect2? ring = !styledFocus && _remoteActive && _scope != null && _focused != null && Available(_focused, _scope)
             ? _focused.GetGlobalRect().Grow(5) : null;
         if (ring != _ring)
         {
@@ -121,16 +128,56 @@ public partial class Wa2RemoteNavigation : Control
         DrawRect(rect, new Color(0.2f, 0.85f, 1), false, 4);
     }
 
+    private void TryOpenHistory(InputEvent input)
+    {
+        if (input is not (InputEventMouseButton { Pressed: true, Canceled: false, ButtonIndex: MouseButton.WheelUp } or InputEventPanGesture))
+            return;
+        if (!Wa2MacStyle.Enabled || GetTree().CurrentScene is not Wa2EngineMain reading ||
+            !reading.CanUseDialogueTouch() || reading.Backlogs.Count == 0 ||
+            input is InputEventWithModifiers modifiers && (modifiers.ShiftPressed || modifiers.CtrlPressed || modifiers.AltPressed || modifiers.MetaPressed))
+        {
+            _historyPan = 0;
+            return;
+        }
+        if (input is InputEventPanGesture pan)
+        {
+            // Godot reports precise macOS scrolling in 0.03 units per point.
+            // Accumulate a deliberate upward gesture, ignoring horizontal drift.
+            ulong now = Time.GetTicksMsec();
+            if (now - _lastPanTime > 200) _historyPan = 0;
+            _lastPanTime = now;
+            if (-pan.Delta.Y <= Mathf.Abs(pan.Delta.X)) { _historyPan = 0; return; }
+            _historyPan -= pan.Delta.Y;
+            if (_historyPan < 0.6f) return;
+        }
+        _historyPan = 0;
+        reading.OpenDialogueBacklog();
+        GetViewport().SetInputAsHandled();
+    }
+
     public override void _Input(InputEvent input)
     {
-        if (input is InputEventMouseMotion or InputEventMouseButton or InputEventScreenTouch)
+        if (ActiveScope() is Wa2ReferenceMenu references)
+        {
+            if (references.Handle(input)) GetViewport().SetInputAsHandled();
+            return;
+        }
+        if (Wa2EngineMain.Engine?.ReferencePlayback is { Visible: true } playback)
+        {
+            if (input.IsActionPressed("ui_cancel")) playback.Cancel();
+            if (input is not (InputEventMouse or InputEventScreenTouch)) GetViewport().SetInputAsHandled();
+            return;
+        }
+        if (input is InputEventMouseMotion or InputEventMouseButton or InputEventScreenTouch ||
+            input is InputEventPanGesture && Wa2MacStyle.Enabled)
         {
             if (!Wa2TvStorage.IsEnabled) _remoteActive = false;
+            TryOpenHistory(input);
             return;
         }
         // Popup windows (e.g. the language selector) use Godot's own focus/input.
         var owner = GetViewport().GuiGetFocusOwner();
-        if (owner is LineEdit && !_remoteActive) return;
+        if (owner is LineEdit && (!_remoteActive || Wa2MacStyle.Enabled)) return;
         // Read-only text (licenses) scrolls with the arrows; Menu closes its panel.
         if (owner is TextEdit && owner.IsVisibleInTree()) return;
         if (owner is OptionButton option && option.GetPopup().Visible) return;
@@ -212,6 +259,11 @@ public partial class Wa2RemoteNavigation : Control
 
     private void Back()
     {
+        if (GetTree().CurrentScene is Wa2Launcher launcher && Wa2MacStyle.Enabled)
+        {
+            launcher.CloseMacSettings();
+            return;
+        }
         var game = Wa2EngineMain.Engine;
         if (game == null || game.UiMgr.UiQueue.Count == 0) return;
         var menu = game.UiMgr.UiQueue.Peek();
@@ -229,11 +281,12 @@ public partial class Wa2RemoteNavigation : Control
     {
         var game = Wa2EngineMain.Engine;
         if (game == null || game.UiMgr.UiQueue.Count == 0 || game.UiMgr.UiQueue.Peek() != game.AdvMain || game.VideoPlayer.IsPlaying) return;
-        if (_pause == null || !GodotObject.IsInstanceValid(_pause))
+        var pause = game.UiMgr.GetNodeOrNull<Wa2RemotePauseMenu>("RemotePauseMenu");
+        if (pause == null)
         {
-            _pause = new Wa2RemotePauseMenu();
-            game.UiMgr.AddChild(_pause);
+            pause = new Wa2RemotePauseMenu();
+            game.UiMgr.AddChild(pause);
         }
-        _pause.Open();
+        pause.Open();
     }
 }

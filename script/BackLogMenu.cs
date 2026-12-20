@@ -33,7 +33,7 @@ public partial class BackLogMenu : BasePage
     if (VoiceInfos!=null && VoiceIdx < (VoiceInfos.Count-1) && _engine.UiMgr.UiQueue.Peek()==this)
     {
       VoiceIdx++;
-      _engine.SoundMgr.PlayVoice(VoiceInfos[VoiceIdx].Label, VoiceInfos[VoiceIdx].Id, VoiceInfos[VoiceIdx].Chr, VoiceInfos[VoiceIdx].Volume);
+      _engine.SoundMgr.PlayVoice(VoiceInfos[VoiceIdx].Label, VoiceInfos[VoiceIdx].Id, VoiceInfos[VoiceIdx].Chr, VoiceInfos[VoiceIdx].Volume, remember: !Wa2MacStyle.Enabled);
     }
   }
   public override void _Input(InputEvent input) => ScrollBy(ScrollBar, input);

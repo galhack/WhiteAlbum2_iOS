@@ -61,9 +61,22 @@ public partial class Wa2EngineMain : Control
 	public bool AutoMode = false;
 	public bool NovelMode = false;
 	public bool ShowTouchMenu = true;
+	public bool PauseOnFocusLoss = true;
+	private readonly Wa2MacSkip _macSkip = OS.GetName() == "macOS" ? new() : null;
+	private Dictionary<string, int> _readScriptSlots;
+	public bool AwaitingUnreadSkipConfirmation => _macSkip?.AwaitingConfirmation == true;
+	public bool ForceSkippingUnread => _macSkip?.Forced == true;
+	internal bool AllowUnreadSkip => Prefs.GetConfig("msg_cut_optin") != 0;
+	internal bool SkippingReadText => IsReferenceSeeking || _macSkip is { Running: true, Forced: false };
+	private bool CanAdvanceAutomatically => (AutoMode || DemoMode) && !AwaitingUnreadSkipConfirmation && !_holdReferenceLine;
+	// During a transition the previous message has already left the screen.
+	private bool CanSkipCurrentText => HasReadMessage ||
+		AdvMain.State is Wa2AdvMain.AdvState.END or Wa2AdvMain.AdvState.FADE_OUT or Wa2AdvMain.AdvState.NONE;
 	public bool ClickedInWait;
 	public int CurMessageIdx;
 	public static Wa2EngineMain Engine;
+	internal PackedScene MacScene { get; set; }
+	internal Wa2ReferencePlayback ReferencePlayback { get; set; }
 	public Wa2Var SelectVar;
 	public double PressedTime = 0.0f;
 	public bool IsPressed = false;
@@ -220,10 +233,52 @@ public partial class Wa2EngineMain : Control
 	// 	Script = new Wa2Script(name);
 	// 	ScriptStack.Push(Script);
 	// }
-	public void StopSkip()
+	public void StopSkip() => CancelSkip(false);
+
+	// Esc is also a way to press Skip twice on the same unread message.
+	internal void StopSkipForMenu() => CancelSkip(true);
+
+	private void CancelSkip(bool preserveConfirmation)
 	{
+		_macSkip?.Stop(preserveConfirmation);
 		Skipping = false;
 		SkipMode = false;
+	}
+
+	internal void ToggleSkip()
+	{
+		AutoTimer.DeActive();
+		if (_macSkip == null)
+		{
+			SkipMode = !SkipMode && (HasReadMessage || Prefs.GetConfig("msg_cut_optin") != 0);
+			return;
+		}
+		if (AdvMain.SelectMessageContainer.Visible || VideoPlayer.IsPlaying) return;
+		StopAutoMode();
+		_macSkip.Toggle(CanSkipCurrentText, AllowUnreadSkip);
+		SkipMode = _macSkip.Latched;
+	}
+
+	internal void PresentMessage()
+	{
+		if (IsReferenceSeeking)
+		{
+			VisitReferenceMessage();
+			return;
+		}
+		// Remember the state before recording this visit. Drawing an unread
+		// line must not make it eligible for the very same skip operation.
+		HasReadMessage = GetReadMessage(CurMessageIdx);
+		if (!HasReadMessage) SetReadMessage(CurMessageIdx);
+		if (_macSkip != null)
+		{
+			_macSkip.Present(HasReadMessage);
+			SkipMode = _macSkip.Latched;
+			if (_macSkip.AwaitingConfirmation) StopAutoMode();
+			SoundMgr.ResolveSkippedVoice(_macSkip.AwaitingConfirmation);
+		}
+		else if (!HasReadMessage && Prefs.GetConfig("msg_cut_optin") == 0)
+			StopSkip();
 	}
 	public void AddChar(CharItem item)
 	{
@@ -255,6 +310,11 @@ public partial class Wa2EngineMain : Control
 	}
 	public void ShowSelectMessage()
 	{
+		if (_macSkip != null)
+		{
+			StopSkip();
+			StopAutoMode();
+		}
 		// GD.Print("和纱本气度:", GameSav.GameFlags[5]);
 		// GD.Print("和纱浮气度:", GameSav.GameFlags[6]);
 		// GD.Print("雪菜好意度:", GameSav.GameFlags[7]);
@@ -370,40 +430,19 @@ public partial class Wa2EngineMain : Control
 	}
 	public void SetReadMessage(int idx)
 	{
-		if (idx >= 4096)
-		{
-			return;
-		}
-		int byteIndex = idx / 8;
-		if (byteIndex > 512)
-		{
-			return;
-		}
-		SysSav.Seek((ulong)(ScriptIdx * 512 + byteIndex));
-		byte r = SysSav.Get8();
-		int bitOffset = idx % 8;
-		byte mask = (byte)(0xFF >> (7));
-		r &= (byte)~(mask << (8 - bitOffset - 1));
-		r |= (byte)((1 & mask) << (8 - bitOffset - 1));
-		SysSav.Seek((ulong)(ScriptIdx * 512 + byteIndex));
-		SysSav.Store8(r);
+		if (!Wa2ReadFlags.TryLocate(ScriptIdx, idx, out ulong offset, out byte mask)) return;
+		SysSav.Seek(offset);
+		byte flags = SysSav.Get8();
+		SysSav.Seek(offset);
+		SysSav.Store8((byte)(flags | mask));
+		if (_macSkip != null) SysSav.Flush();
 	}
+
 	public bool GetReadMessage(int idx)
 	{
-		if (idx >= 4096)
-		{
-			return false;
-		}
-		int byteIndex = idx / 8;
-		if (byteIndex > 512)
-		{
-			return false;
-		}
-		int bitOffset = idx % 8;
-		byte mask = (byte)(0xFF >> 7);
-		SysSav.Seek((ulong)(ScriptIdx * 512 + byteIndex));
-		byte value = (byte)((SysSav.Get8() >> (8 - bitOffset - 1)) & mask);
-		return value == 1;
+		if (!Wa2ReadFlags.TryLocate(ScriptIdx, idx, out ulong offset, out byte mask)) return false;
+		SysSav.Seek(offset);
+		return (SysSav.Get8() & mask) != 0;
 	}
 	// Normal audio and animations follow SceneTree.Paused; WMV has its own clock.
 	private bool _pausedForFocusLoss;
@@ -429,13 +468,17 @@ public partial class Wa2EngineMain : Control
 	}
 	public override void _Notification(int what)
 	{
+		// Only the visible game owns focus pauses while a reference is playing.
+		if (Engine != this) return;
 		if (what == NotificationApplicationFocusOut) ResetDialogueTouch();
 		if (OS.GetName() == "macOS")
 		{
 			// macOS may deliver both an application and a window focus event.
 			if (what == NotificationApplicationFocusOut ||
 				what == NotificationWMWindowFocusOut)
-				PauseForFocusLoss();
+			{
+				if (PauseOnFocusLoss) PauseForFocusLoss();
+			}
 			else if (what == NotificationApplicationFocusIn ||
 				what == NotificationWMWindowFocusIn)
 				ResumeAfterFocus();
@@ -449,7 +492,7 @@ public partial class Wa2EngineMain : Control
 	private void PauseForFocusLoss()
 	{
 		// Never claim ownership of a pause initiated elsewhere.
-		if (_pausedForFocusLoss || !IsInsideTree() || GetTree().Paused)
+		if (!PauseOnFocusLoss || _pausedForFocusLoss || !IsInsideTree() || GetTree().Paused)
 			return;
 
 		// Godot unpauses AudioStreamPlayer streams when the tree resumes.
@@ -550,7 +593,7 @@ public partial class Wa2EngineMain : Control
 		GameSav = new(this);
 		if (Wa2GameData.Current != null)
 		{
-			SavPath = "user://saves/" + Wa2GameData.Current.SaveProfile + "/";
+			if (SavPath == "user://") SavPath = "user://saves/" + Wa2GameData.Current.SaveProfile + "/";
 			DirAccess.MakeDirRecursiveAbsolute(ProjectSettings.GlobalizePath(SavPath));
 		}
 		else if (OS.GetName() == "Android")
@@ -640,6 +683,8 @@ public partial class Wa2EngineMain : Control
 		}
 
 		// VideoPlayer.Finished += OnVideoFinished;
+		if (_macSkip != null)
+			_readScriptSlots = Wa2ReadFlags.ScriptSlots(Wa2Def.ScriptList, Wa2Resource.FileDic.Keys);
 		AdvMain.Init(this);
 		Chars = new Wa2Image[Wa2Def.CharPos.Length];
 		for (int i = 0; i < Wa2Def.CharPos.Length; i++)
@@ -662,6 +707,14 @@ public partial class Wa2EngineMain : Control
 	}
 	public void ClickAdv(bool click = false)
 	{
+		if (IsReferenceSeeking) return;
+		if (click) _holdReferenceLine = false;
+		if (click && _macSkip?.Running == true)
+		{
+			StopSkip();
+			return;
+		}
+		if (click && AwaitingUnreadSkipConfirmation) StopSkip();
 		// if(WaitTime){
 		// 	return;
 		// }
@@ -760,6 +813,7 @@ public partial class Wa2EngineMain : Control
 		SetFBColor(new Color(0.5f, 0.5f, 0.5f, 1));
 		ClickedInWait = false;
 		SkipDisable = false;
+		if (AwaitingUnreadSkipConfirmation) StopSkip();
 		WaitTimer.DeActive();
 		AdvMain.Clear();
 		UpdateChar(0);
@@ -831,7 +885,6 @@ public partial class Wa2EngineMain : Control
 		Script = new(name, pos);
 		ScriptStack.Push(Script);
 		SetScriptIdx(Script.ScriptName);
-		// HasReadMessage = GetReadMessage(CurMessageIdx);
 	}
 	public void ScriptParse()
 	{
@@ -877,6 +930,7 @@ public partial class Wa2EngineMain : Control
 		["state"] = State.ToString(),
 		["script"] = Script?.ScriptName ?? "",
 		["position"] = Script?.ScriptPos ?? 0,
+		["voice_count"] = VoiceInfos.Count,
 		["dialogue_state"] = AdvMain.State.ToString(),
 		["wait"] = WaitTimer.IsActive(),
 		["animation_wait"] = AnimatorMgr.WaitAnimation(),
@@ -914,7 +968,9 @@ public partial class Wa2EngineMain : Control
 		if (_dialogueTouch.Active && !CanUseDialogueTouch()) ResetDialogueTouch();
 		if (UiMgr.UiQueue.Peek() != UiMgr.AdvMain && UiMgr.UiQueue.Peek() != UiMgr.UICalender)
 		{
-			StopSkip();
+			if (UiMgr.UiQueue.Peek() is Wa2RemotePauseMenu) StopSkipForMenu();
+			else StopSkip();
+			_macSkip?.Hold(Input.IsActionPressed("Skip"), HasReadMessage, allowStart: false);
 			// A menu took over mid-press; its release may never reach the game.
 			IsPressed = false;
 			PressedTime = 0.0;
@@ -926,17 +982,24 @@ public partial class Wa2EngineMain : Control
 			PressedTime += GetProcessDeltaTime();
 		}
 		bool longPressSkip = Prefs.GetConfig("checkskip") == 1 && PressedTime >= 0.6f;
-		if (Input.IsActionPressed("Skip") || longPressSkip)
+		Skipping = Input.IsActionPressed("Skip") || longPressSkip;
+		if (_macSkip != null)
 		{
-			Skipping = true;
-		}
-		else
-		{
-			Skipping = false;
+			bool allowStart = !AdvMain.SelectMessageContainer.Visible && !VideoPlayer.IsPlaying;
+			if (_macSkip.Hold(Skipping, CanSkipCurrentText, allowStart, allowUnread: Skipping && AllowUnreadSkip))
+				StopAutoMode();
+			if (!allowStart) Skipping = false;
 		}
 	}
 	public override void _Process(double delta)
 	{
+		if (IsReferenceSeeking)
+		{
+			ProcessReferenceSeek();
+			return;
+		}
+		if (ReferenceSeekError.Length != 0) return;
+		if (_holdReferenceLine && (AutoMode || CanSkip())) _holdReferenceLine = false;
 		UpdateSakuraWeatherAnimation(delta);
 		if (State == GameState.NONE)
 		{
@@ -1004,7 +1067,10 @@ public partial class Wa2EngineMain : Control
 		{
 			return;
 		}
-		if (AdvMain.State != Wa2AdvMain.AdvState.PARSE_TEXT && !AutoTimer.IsActive() && !WaitTimer.IsActive() && !CanSkip() && !AdvMain.SelectMessageContainer.Visible && (AdvMain.State == Wa2AdvMain.AdvState.END || AdvMain.State == Wa2AdvMain.AdvState.FADE_OUT || (DemoMode && AdvMain.State == Wa2AdvMain.AdvState.WAIT_CLICK)) && UiMgr.UiQueue.Peek() == UiMgr.AdvMain)
+		if (!AutoTimer.IsActive() && !WaitTimer.IsActive() && !CanSkip() && !AdvMain.SelectMessageContainer.Visible
+			&& (AdvMain.State is Wa2AdvMain.AdvState.END or Wa2AdvMain.AdvState.FADE_OUT
+				|| (DemoMode && !AwaitingUnreadSkipConfirmation && !_holdReferenceLine && AdvMain.State == Wa2AdvMain.AdvState.WAIT_CLICK))
+			&& UiMgr.UiQueue.Peek() == UiMgr.AdvMain)
 		{
 
 			bool flag = !AnimatorMgr.WaitAnimation();
@@ -1016,7 +1082,10 @@ public partial class Wa2EngineMain : Control
 	}
 	public bool CanSkip()
 	{
-		return (SkipMode || Skipping) && (HasReadMessage || (int)Prefs.GetConfig("msg_cut_optin") == 1) && !SkipDisable;
+		if (IsReferenceSeeking) return true;
+		if (SkipDisable || !(SkipMode || Skipping)) return false;
+		if (_macSkip != null) return _macSkip.Running && !AdvMain.SelectMessageContainer.Visible;
+		return HasReadMessage || Prefs.GetConfig("msg_cut_optin") == 1;
 	}
 	public void AutoModeStart()
 	{
@@ -1049,7 +1118,7 @@ public partial class Wa2EngineMain : Control
 		AdvMain.Update();
 		if (AdvMain.State == Wa2AdvMain.AdvState.WAIT_CLICK && !AutoTimer.IsActive())
 		{
-			if (AutoMode || DemoMode)
+			if (CanAdvanceAutomatically)
 			{
 				AutoModeStart();
 			}
@@ -1074,14 +1143,14 @@ public partial class Wa2EngineMain : Control
 
 		if (AutoTimer.IsActive() && UiMgr.UiQueue.Peek() == UiMgr.AdvMain && AdvMain.Visible)
 		{
-			if (!AutoTimer.IsDone() && (AutoMode || DemoMode))
+			if (!AutoTimer.IsDone() && CanAdvanceAutomatically)
 			{
 				AutoTimer.Update((float)delta);
 			}
 			else
 			{
 				AutoTimer.DeActive();
-				if (AutoMode || DemoMode)
+				if (CanAdvanceAutomatically)
 				{
 					ClickAdv();
 				}
@@ -1089,7 +1158,7 @@ public partial class Wa2EngineMain : Control
 		}
 		// UpdateAnimators((float)delta);
 	}
-	private bool CanUseDialogueTouch() => State == GameState.GAME && AdvMain.IsVisibleInTree()
+	internal bool CanUseDialogueTouch() => State == GameState.GAME && AdvMain.IsVisibleInTree()
 		&& UiMgr.UiQueue.Count > 0 && UiMgr.UiQueue.Peek() == AdvMain
 		&& !VideoPlayer.IsPlaying && !DemoMode && !AdvMain.SelectMessageContainer.Visible
 		&& AdvMain.State is Wa2AdvMain.AdvState.WAIT_CLICK or Wa2AdvMain.AdvState.PARSE_TEXT;
@@ -1176,7 +1245,7 @@ public partial class Wa2EngineMain : Control
 		return false;
 	}
 
-	private void OpenDialogueBacklog()
+	internal void OpenDialogueBacklog()
 	{
 		ResetDialogueTouch();
 		StopSkip();
@@ -1396,6 +1465,13 @@ public partial class Wa2EngineMain : Control
 	}
 	public void SetScriptIdx(string name)
 	{
+		if (_readScriptSlots != null)
+		{
+			// A load restores CurMessageIdx before resolving the script. Do
+			// not reset it to line zero or inherit a caller's read bitmap.
+			ScriptIdx = _readScriptSlots.GetValueOrDefault(name, -1);
+			return;
+		}
 		int idx = Array.IndexOf(Wa2Def.ScriptList, name.ToLower());
 		if (idx >= 0)
 		{

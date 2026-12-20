@@ -5,6 +5,7 @@ using System;
 public partial class Wa2RemotePauseMenu : PanelContainer
 {
     private Control _column;
+    private Wa2MacPause _mac;
 
     public override void _Ready()
     {
@@ -14,6 +15,14 @@ public partial class Wa2RemotePauseMenu : PanelContainer
         SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         var center = new CenterContainer { MouseFilter = MouseFilterEnum.Pass };
         AddChild(center);
+        if (Wa2MacStyle.Enabled)
+        {
+            AddThemeStyleboxOverride("panel", Wa2MacStyle.Box(new Color("0511279e")));
+            _mac = new Wa2MacPause(center, Wa2EngineMain.Engine, Close);
+            _column = _mac.Body;
+            Hide();
+            return;
+        }
         var column = new VBoxContainer();
         column.AddThemeConstantOverride("separation", 20);
         center.AddChild(column);
@@ -75,9 +84,10 @@ public partial class Wa2RemotePauseMenu : PanelContainer
     {
         var game = Wa2EngineMain.Engine;
         game.StopAutoMode();
-        game.StopSkip();
+        game.StopSkipForMenu();
         game.UiMgr.UiQueue.Push(this);
         Show();
+        _mac?.Open();
     }
 
     public void Close() => Wa2EngineMain.Engine.UiMgr.ReturnScene();

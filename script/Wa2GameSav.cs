@@ -638,7 +638,8 @@ public class Wa2GameSav
 		_engine.BgTexture.SetCurScale(_engine.BgInfo.Scale);
 		_engine.BgTexture.SetCurOffset(_engine.BgInfo.Offset);
 		_engine.UpdateChar(0f);
-		_engine.HasReadMessage = true;
+		// On Mac, ShowText already checked the shared pre-load read flags.
+		if (OS.GetName() != "macOS") _engine.HasReadMessage = true;
 
 		file.Close();
 	}

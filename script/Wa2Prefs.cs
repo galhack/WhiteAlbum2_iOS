@@ -148,6 +148,10 @@ public class Wa2Prefs
 	private void EnsureConfigDefaults()
 	{
 		string section = "DEFAULT";
+		if (OS.GetName() == "macOS" && !ConfigFile.HasSectionKey(section, "msg_cut_optin"))
+		{
+			ConfigFile.SetValue(section, "msg_cut_optin", 1);
+		}
 		if (!ConfigFile.HasSectionKey(section, "checkskip"))
 		{
 			ConfigFile.SetValue(section, "checkskip", 0);

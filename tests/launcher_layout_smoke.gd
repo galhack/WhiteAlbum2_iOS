@@ -14,6 +14,16 @@ func run() -> void:
         await process_frame
     var margin: Control = launcher.get_child(0)
     var needed: float = margin.get_combined_minimum_size().y
+    if launcher.has_node("Home"):
+        var section := "FirstLaunch" if launcher.get_node("FirstLaunch").visible else "Home"
+        var names := ["ChooseFolder", "Exit"] if section == "FirstLaunch" else ["Play", "Reference", "LauncherSettings", "Quit", "Licenses"]
+        for name in names:
+            var button = launcher.get_node_or_null(section + "/" + name)
+            if button == null or not button.is_visible_in_tree() or not root.get_visible_rect().encloses(button.get_global_rect()):
+                push_error(name + " is missing or outside the launcher")
+                quit(1)
+                return
+            needed = maxf(needed, button.get_global_rect().end.y)
     RenderingServer.force_draw(false)
     var platform := OS.get_environment("WA2_UI_PLATFORM")
     var path := "res://build/launcher-%s.png" % (platform if platform != "" else "desktop")
@@ -24,7 +34,7 @@ func run() -> void:
         return
     var licenses: Button = null
     for button in launcher.find_children("*", "Button", true, false):
-        if "Licenses" in button.text: licenses = button
+        if button.name == "Licenses" or "Licenses" in button.text: licenses = button
     licenses.emit_signal("pressed")
     await process_frame
     # The language OptionButton's popup also contains PanelContainers; pick ours.

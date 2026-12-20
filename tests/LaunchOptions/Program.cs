@@ -309,3 +309,285 @@ gesture.Begin(500, 300);
 Equal(true, gesture.Move(500, 348)); // Same distance works above the dialogue box.
 Equal(false, gesture.End(500, 348));
 Console.WriteLine("21 dialogue gesture cases passed.");
+
+// A new line needs a separate second request before skip may cross it.
+var skip = new Wa2MacSkip();
+skip.Toggle(alreadyRead: false);
+Equal(true, skip.AwaitingConfirmation);
+Equal(false, skip.Running);
+skip.Toggle(alreadyRead: false);
+Equal(true, skip.Forced);
+Equal(true, skip.Latched);
+Equal(false, skip.AwaitingConfirmation);
+skip.Present(alreadyRead: true);
+skip.Present(alreadyRead: false);
+Equal(true, skip.Forced); // Remains forced across subsequent lines.
+skip.Toggle(alreadyRead: false);
+Equal(false, skip.Running);
+Equal(false, skip.AwaitingConfirmation);
+
+skip.Toggle(alreadyRead: true);
+Equal(true, skip.Running);
+Equal(false, skip.Forced);
+skip.Present(alreadyRead: true);
+Equal(true, skip.Running);
+skip.Present(alreadyRead: false);
+Equal(false, skip.Running);
+Equal(true, skip.AwaitingConfirmation);
+skip.Stop(preserveConfirmation: true); // Open Esc to issue the second request.
+skip.Toggle(alreadyRead: false);
+Equal(true, skip.Forced);
+skip.Stop(); // Choice, load or another deliberate cancellation.
+Equal(false, skip.Running);
+skip.Toggle(alreadyRead: false);
+Equal(true, skip.AwaitingConfirmation);
+skip.Present(alreadyRead: false);
+Equal(false, skip.AwaitingConfirmation); // A different new line must stop again.
+skip.Toggle(alreadyRead: false);
+skip.Stop();
+Equal(false, skip.AwaitingConfirmation);
+
+// Repeated frames of a held shortcut or long press are a single request.
+Equal(true, skip.Hold(true, alreadyRead: true));
+Equal(true, skip.Running);
+Equal(false, skip.Latched);
+skip.Present(alreadyRead: false);
+for (int frame = 0; frame < 120; frame++) skip.Hold(true, alreadyRead: false);
+Equal(true, skip.AwaitingConfirmation);
+Equal(false, skip.Running);
+skip.Hold(false, alreadyRead: false);
+skip.Hold(true, alreadyRead: false);
+Equal(true, skip.Forced);
+skip.Hold(false, alreadyRead: false);
+Equal(false, skip.Running);
+skip.Hold(true, alreadyRead: false);
+Equal(true, skip.AwaitingConfirmation);
+skip.Toggle(alreadyRead: false);
+skip.Hold(false, alreadyRead: false);
+Equal(true, skip.Latched); // A button confirmation survives release of the shortcut.
+skip.Stop();
+skip.Hold(true, alreadyRead: true, allowStart: false); // Pressed inside a choice.
+skip.Hold(true, alreadyRead: true);
+Equal(false, skip.Running);
+skip.Hold(false, alreadyRead: true);
+skip.Hold(true, alreadyRead: true);
+skip.Stop();
+skip.Hold(true, alreadyRead: true);
+Equal(false, skip.Running); // Selection made while key was still down.
+Console.WriteLine("Mac read-only skip, second confirmation, cancellation and hold cases passed.");
+
+// The original read-only option remains a hard limit, even after another
+// explicit request from a different input device.
+var strict = new Wa2MacSkip();
+strict.Toggle(alreadyRead: true, allowUnread: false);
+Equal(true, strict.Running);
+strict.Present(alreadyRead: false);
+Equal(true, strict.AwaitingConfirmation);
+strict.Toggle(alreadyRead: false, allowUnread: false);
+Equal(true, strict.AwaitingConfirmation);
+Equal(false, strict.Running);
+strict.Hold(true, alreadyRead: false, allowUnread: false);
+Equal(false, strict.Forced);
+strict.Hold(false, alreadyRead: false);
+strict.Stop(preserveConfirmation: true);
+strict.Toggle(alreadyRead: false, allowUnread: false);
+Equal(true, strict.AwaitingConfirmation);
+Equal(false, strict.Running);
+strict.Stop();
+strict.Toggle(alreadyRead: false, allowUnread: true);
+Equal(false, strict.Running);
+strict.Toggle(alreadyRead: false, allowUnread: true);
+Equal(true, strict.Forced);
+Console.WriteLine("Mac strict read-only option and restored confirmation passed.");
+
+// sys.sav stores 4096 message bits per script, most significant bit first.
+Equal(true, Wa2ReadFlags.TryLocate(0, 0, out var readByte, out var mask));
+Equal(0UL, readByte);
+Equal((byte)0x80, mask);
+Equal(true, Wa2ReadFlags.TryLocate(1, 4095, out readByte, out mask));
+Equal(1023UL, readByte);
+Equal((byte)1, mask);
+Equal(false, Wa2ReadFlags.TryLocate(-1, 1, out _, out _));
+Equal(false, Wa2ReadFlags.TryLocate(0, -1, out _, out _));
+Equal(false, Wa2ReadFlags.TryLocate(0, 4096, out _, out _));
+Equal(false, Wa2ReadFlags.TryLocate(1024, 0, out _, out _)); // First byte of CG data.
+var scripts = Wa2ReadFlags.ScriptSlots(["1001", "2001", "catch"],
+    ["6101.bnr", "CATCH.BNR", "4000.bnr", "1001.bnr", "6101.txt", "grp.bmp"]);
+Equal(0, scripts["1001"]);
+Equal(1, scripts["2001"]);
+Equal(2, scripts["CATCH"]);
+Equal(3, scripts["4000"]);
+Equal(4, scripts["6101"]);
+Equal(5, scripts.Count);
+Console.WriteLine("Cross-route, legacy save layout and read-flag bounds passed.");
+
+// Minimal in-memory LSCR and TXT fixtures. The choice occupies line two but
+// has no message instruction. Simulate a jump table, a date and two speakers.
+{
+    static byte[] Words(params int[] words)
+    {
+        using var output = new MemoryStream();
+        using var writer = new BinaryWriter(output);
+        foreach (int word in words) writer.Write(word);
+        return output.ToArray();
+    }
+    byte[] script = Words(0x5243534c, 20, 1, 4, 0x82,
+        5, 3, 2010, 5, 3, 12, 5, 3, 3, 5, 3, 0, 5, 3, 0, 4, 0xcb,
+        3, 0, 4, 0x90, 3, 1, 5, 3, 0, 5, 3, 0, 4, 0x82,
+        3, 3, 4, 0xdf, 3, 4, 5, 3, 83, 5, 3, 0, 4, 0x85);
+    const string titles = "id,title\n2004,测试场景\n2004,重复\n1010_070,幕间\n3101,缺失\n3102,无效\n../2004,无效\n";
+    var table = System.Text.Encoding.UTF8.GetBytes(@"甲,「门铃响了」,开门。,乙,「门铃<W10>又\n响了」");
+    var refs = Wa2ReferenceScripts.Create(titles, System.Text.Encoding.UTF8, file => file switch
+    {
+        "2004.bnr" or "1010_070.bnr" => script,
+        "2004.txt" => table,
+        "3102.bnr" => Words(0x5243534c, 12, 100, 4, 0x82),
+        _ => null
+    });
+    Equal(true, refs.HasTranscript);
+    Equal(2, refs.Scenes.Count);
+    Equal(4, refs.Count);
+    Equal(1, refs.Find(1, "").Count);
+    Equal(0, refs.Find(0, "开门").Count);
+    Equal(0, refs.Find(0, "2004:2").Count);
+    Equal(1, refs.Find(0, "乙 又响了").Count);
+    var result = refs.Find(0, "2004:3")[0].Point;
+    Equal(83, result.Message);
+    Equal(3, result.LineNumber);
+    Equal(script.Length, result.Position);
+    Equal("乙", result.Speaker);
+    Equal("「门铃又响了」", result.Text);
+    Equal("12月3日", result.DateLabel);
+    Equal(2, refs.Find(0, "门铃").Count);
+    Equal(1, refs.Find(0, "2004").Count);
+    Equal(1, refs.Find(0, "测试场景").Count);
+    Equal(0, refs.Find(1, "门铃").Count);
+    Equal(8, Wa2ReferenceCatalog.RouteFor("3101"));
+    Equal(9, Wa2ReferenceCatalog.RouteFor("3201"));
+    Equal(10, Wa2ReferenceCatalog.RouteFor("3901"));
+    Equal(2, Wa2ReferenceCatalog.RouteFor("2025"));
+    Equal(7, Wa2ReferenceCatalog.RouteFor("3024"));
+    Equal(-1, Wa2ReferenceCatalog.RouteFor("../2004"));
+    Equal("A一丁,狐", Wa2ReferenceText.Decode([65, 0x88, 0x9f, 0x88, 0xa0, 44, 0x9b, 0xaa], encoding));
+    Equal("日本語", Wa2ReferenceText.Decode(shiftJis.GetBytes("日本語"), shiftJis));
+    Equal("朝（あさ）", Wa2ReferenceText.Clean(@"<R朝|あ さ>\k"));
+    var noTable = Wa2ReferenceScripts.Create("2004,测试", shiftJis, file => file == "2004.bnr" ? script : null);
+    Equal(false, noTable.HasTranscript);
+    Equal(2, noTable.Count);
+    Equal(0, noTable.Find(0, "2004:0").Count);
+    foreach (var broken in new[] { Words(0, 12, 0), Words(0x5243534c, 12, 0, 0, 7, -1), script[..15] })
+    {
+        try { Wa2ReferenceScripts.Create("2004,测试", shiftJis, _ => broken); throw new Exception("Invalid script accepted"); }
+        catch (InvalidDataException) { }
+    }
+    Console.WriteLine("Archive scripts, addresses, names, choices, encodings and malformed input passed.");
+}
+
+var covers = Directory.CreateTempSubdirectory("wa2-launcher-");
+try
+{
+    // Use the native save header, with the scene name immediately after the RGB thumbnail.
+    void Slot(string name, string scene, int ms)
+    {
+        using var file = File.Create(Path.Combine(covers.FullName, name));
+        file.SetLength(0x1b438);
+        using var data = new BinaryWriter(file);
+        foreach (int value in new[] { 2026, 12, 6, 19, 17, 45, 11, ms }) data.Write(value);
+        file.Position = 32 + 256 * 144 * 3;
+        data.Write(System.Text.Encoding.ASCII.GetBytes(scene));
+    }
+    string Cover() => Wa2MacCover.ForLatestSave(covers.FullName);
+    Equal("music_room", Cover());
+    Slot("sav99.sav", "2026", 1);
+    Equal("setsuna", Cover());
+    Slot("sav02.sav", "3101", 2);
+    Slot("sav00.sav", "2004", 0);
+    Slot("sav9000.sav", "2301", 40);
+    Slot("sav03.sav", "9999", 41);
+    Slot("sav04.sav", "2401", 1500);
+    File.WriteAllBytes(Path.Combine(covers.FullName, "sav05.sav"), [1, 2, 3]);
+    Equal("kazusa", Cover());
+    int time = 3;
+    foreach (var (scene, cover) in new[] {
+        ("2007", "campus"), ("1001", "music_room"), ("1012_030", "music_room"),
+        ("2024", "campus"), ("2025", "ski"), ("2026", "setsuna"),
+        ("2033", "setsuna"), ("2301", "koharu"), ("2322", "koharu"),
+        ("2401", "chiaki_dvd"), ("2402", "chiaki_dvd"), ("2403", "chiaki"),
+        ("2412", "chiaki"), ("2413", "chiaki_letter"), ("2501", "mari"),
+        ("2517", "mari"), ("3001", "strasbourg"), ("3014_3", "strasbourg"),
+        ("3023", "strasbourg"), ("3024", "promise"), ("3101", "kazusa"),
+        ("3111", "kazusa"), ("3901", "kazusa_train"), ("3909", "kazusa_train"),
+        ("3201", "setsuna_te"), ("3211", "setsuna_te"), ("5000", "kazusa_river"),
+        ("5004", "kazusa_river"), ("5100", "setsuna_gate"), ("5104", "setsuna_gate")
+    })
+    {
+        Slot("sav02.sav", scene, time++);
+        Equal(cover, Cover());
+    }
+    Console.WriteLine("Mac launcher covers, branch boundaries, save timestamps and invalid slots passed.");
+}
+finally { covers.Delete(true); }
+
+// Synthetic text only. A single literal match must suppress every fallback,
+// even one earlier in the catalog or a normalized match on a different route.
+{
+    static Wa2ReferencePoint Line(int n, string speaker, string text, int date = 1) =>
+        new(n, n + 10, n * 16 + 8, date, speaker, text);
+    var catalog = new Wa2ReferenceCatalog();
+    catalog.Scenes.Add(new("1001", "校园钟楼", 1, new()
+    {
+        Line(1, "甲", "风铃"), Line(2, "乙", "怎么了"), Line(3, "", "短暂的沉默"),
+        Line(4, "甲", "请把蓝色信纸带来"), Line(5, "乙", "晚饭过后见面"),
+    }));
+    catalog.Scenes.Add(new("2001", "清晨的书店", 2, new()
+    {
+        Line(1, "丙", "请把蓝色信笺带来"), Line(2, "乙", "请把绿，色信纸带来"),
+    }));
+    Equal(1, catalog.Find(0, "请把蓝色信笺带来").Count);
+    Equal("2001", catalog.Find(0, "请把蓝色信笺带来")[0].Scene.Id);
+    Equal(0, catalog.Find(1, "请把蓝色信笺带来", exactOnly: true).Count);
+    Equal(4, catalog.Find(1, "请把蓝色信笺带来")[0].Point.LineNumber);
+    Equal(1, catalog.Find(0, "请把绿色信纸带来").Count);
+    Equal("2001", catalog.Find(0, "请把绿色信纸带来")[0].Scene.Id);
+    Equal(4, catalog.Find(1, "请把色蓝信纸带来")[0].Point.LineNumber);
+    Equal(4, catalog.Find(1, "请把蓝信纸带来")[0].Point.LineNumber);
+    Equal(4, catalog.Find(1, "请把蓝色小信纸带来")[0].Point.LineNumber);
+    Equal(4, catalog.Find(1, "甲请把蓝色信纸带来")[0].Point.LineNumber);
+    var pair = catalog.Find(0, "风铃，请把蓝色信笺带来");
+    Equal(1, pair.Count);
+    Equal(0, pair[0].Lead);
+    Equal("1001:14:72", pair[0].Key);
+    Equal(4, catalog.Find(1, "晚饭过候见面，请把蓝色信笺带来")[0].Point.LineNumber);
+    Equal(0, catalog.Find(2, "晚饭过候见面").Count);
+    Equal(true, catalog.Find(2, "风铃，请把蓝色信笺带来").TrueForAll(hit => hit.Scene.Route == 2));
+    Equal(0, catalog.Find(0, "1001:9999").Count);
+    Equal(0, catalog.Find(2, "1001:4").Count);
+    Equal(4, catalog.Find(1, "１００１：４")[0].Point.LineNumber);
+    Equal(0, catalog.Find(0, "乙丙").Count);
+    Equal(0, catalog.Find(0, "北冰洋航天基地").Count);
+    Equal(0, catalog.Find(0, "....").Count);
+    Equal(2, catalog.Find(0, "").Count);
+    Equal(1, catalog.Find(1, "校园锺楼").Count);
+    if (OperatingSystem.IsMacOS()) Equal(4, catalog.Find(1, "請把藍色信紙帶來")[0].Point.LineNumber);
+    var gaps = new Wa2ReferenceCatalog();
+    gaps.Scenes.Add(new("1001", "甲", 1, new()
+    {
+        Line(1, "甲", "屋外风雪交加"), Line(3, "甲", "屋内灯火通明"),
+        Line(4, "甲", "清晨列车开动", 2), Line(5, "乙", "陌生访客离开", 2),
+        Line(6, "甲", "下山小路湿滑", 2)
+    }));
+    Equal(0, gaps.Find(0, "屋外风雪交加屋内灯火通明").Count);
+    Equal(0, gaps.Find(0, "屋内灯火通明清晨列车开动").Count);
+    Equal(0, gaps.Find(0, "屋内灯火通明，下山小路湿滑").Count);
+    var many = new Wa2ReferenceCatalog();
+    for (int n = 1; n <= 15; n++)
+        many.Scenes.Add(new((1000 + n).ToString(), "车站", 1, new() { Line(1, "甲", "列车即将驶入站台") }));
+    Equal(15, many.Find(0, "列车即将驶入站台").Count);
+    Equal(6, many.Find(0, "列车即将驶入站抬").Count);
+    Equal(0, many.Find(0, "驶入站抬").Count);
+    Equal("1001", many.Find(0, "列车即将驶入站抬")[0].Scene.Id);
+    var cancelled = new System.Threading.CancellationToken(true);
+    try { catalog.Suggest(1, "列车即将驶入站抬", cancelled); throw new Exception("Ignored search cancellation"); }
+    catch (OperationCanceledException) { }
+    Console.WriteLine("Reference literal priority, fuzzy ranking, boundaries, result limits and cancellation passed.");
+}

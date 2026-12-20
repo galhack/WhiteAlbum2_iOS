@@ -114,6 +114,7 @@ public partial class Wa2AdvMain : Control
 		BackLogButton.ButtonDown += OnBackLogButtonDown;
 		// Touch devices have no Esc key; on the Mac it makes the menu discoverable.
 		if (_engine.ShowTouchMenu && (OS.GetName() is "iOS" or "macOS")) AddTouchMenuButton();
+		if (Wa2MacStyle.Enabled) Wa2MacSkipNotice.Install(this, _engine);
 		for (int i = 0; i < SelectMessageContainer.GetChildCount(); i++)
 		{
 			int idx = i;
@@ -162,18 +163,7 @@ public partial class Wa2AdvMain : Control
 		}
 
 	}
-	public void OnSkipButtonDown()
-	{
-		_engine.AutoTimer.DeActive();
-		if (!_engine.HasReadMessage && _engine.Prefs.GetConfig("msg_cut_optin") == 0)
-		{
-			_engine.SkipMode = false;
-		}
-		else
-		{
-			_engine.SkipMode = !_engine.SkipMode;
-		}
-	}
+	public void OnSkipButtonDown() => _engine.ToggleSkip();
 	public void OnSelectMessageButtonDown(int idx)
 	{
 
@@ -279,7 +269,7 @@ public partial class Wa2AdvMain : Control
 						WaitKey = true;
 
 					}
-					else if (ParseMode == 2)
+					else if (ParseMode == 2 || _engine.AwaitingUnreadSkipConfirmation)
 					{
 						TextLabel.Segment++;
 						TextProgress = 0;
@@ -410,19 +400,7 @@ public partial class Wa2AdvMain : Control
 			NameLabel.Update(-1);
 		}
 		AdvShow(fade);
-		if (_engine.GetReadMessage(_engine.CurMessageIdx))
-		{
-			_engine.HasReadMessage = true;
-		}
-		else
-		{
-			_engine.HasReadMessage = false;
-			_engine.SetReadMessage(_engine.CurMessageIdx);
-			if (_engine.Prefs.GetConfig("msg_cut_optin") == 0)
-			{
-				_engine.StopSkip();
-			}
-		}
+		_engine.PresentMessage();
 		UpdateWindowAlpha();
 	}
 	public void OnSaveButtonDown()
